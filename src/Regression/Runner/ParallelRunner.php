@@ -380,6 +380,10 @@ final class ParallelRunner
         $this->io->horizontalTable(['Total', 'Success', 'Issues', 'Skipped'], [
             [count($results), $count(ScenarioExecutor::SUCCESS), $failed, $count(ScenarioExecutor::SKIPPED)],
         ]);
+        if ($skippedWithReason = array_values(array_filter($messages(ScenarioExecutor::SKIPPED)))) {
+            $this->io->warning('Skipped (environment not ready)');
+            $this->io->listing($skippedWithReason);
+        }
         $cleanupErrors = array_merge([], ...array_map(fn($r) => $r['cleanupErrors'], $results));
         if (!empty($cleanupErrors)) {
             $this->io->warning('Cleanup problems (data may be left on the instance)');

@@ -22,6 +22,10 @@ final class Browser
     /** @var resource|null */
     private $stdout = null;
     private int $nextId = 1;
+    /** Set once the helper is known not to work here; later visits fail fast with the same reason. */
+    private static ?string $unavailable = null;
+    /** Whether the current helper process has answered at least once (it started fine). */
+    private bool $answered = false;
 
     public static function instance(): self
     {
@@ -48,6 +52,9 @@ final class Browser
      */
     public function visit(string $url, array $options = []): array
     {
+        if (self::$unavailable !== null) {
+            throw new BrowserUnavailableException(self::$unavailable);
+        }
         $this->start();
         $id = $this->nextId++;
         fwrite($this->stdin, json_encode(['id' => $id, 'cmd' => 'visit', 'url' => $url] + $options) . "\n");
@@ -68,7 +75,11 @@ final class Browser
             if (@stream_select($read, $write, $except, 1) > 0) {
                 $chunk = fgets($this->stdout);
                 if ($chunk === false) {
+                    $started = $this->answered;
                     $this->stop();
+                    if (!$started) {
+                        $this->unavailable('Browser helper exited on startup (is Node.js >= 18 installed? set REGRESSION_NODE)');
+                    }
                     throw new BrowserException('Browser helper exited unexpectedly');
                 }
                 $line .= $chunk;
@@ -79,9 +90,15 @@ final class Browser
             throw new BrowserException('Invalid answer from browser helper: ' . substr($line, 0, 300));
         }
         if (!empty($response['fatal'])) {
+            $started = $this->answered;
             $this->stop();
+            // id 0: the helper couldn't initialize (Playwright not installed, browser can't be launched)
+            if (!$started || ($response['id'] ?? null) === 0) {
+                $this->unavailable($response['error'] ?? 'Browser helper failed to start');
+            }
             throw new BrowserException($response['error'] ?? 'Browser helper failed');
         }
+        $this->answered = true;
         if (empty($response['ok'])) {
             throw new BrowserException("Browser could not load $url: " . ($response['error'] ?? 'unknown error'));
         }
@@ -95,14 +112,21 @@ final class Browser
         }
         $helper = self::helperPath();
         if (!is_file($helper)) {
-            throw new BrowserException("Browser helper not found: $helper");
+            $this->unavailable("Browser helper not found: $helper");
         }
         $node = getenv('REGRESSION_NODE') ?: 'node';
-        $process = proc_open([$node, $helper], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => STDERR], $pipes, dirname($helper));
+        $process = @proc_open([$node, $helper], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => STDERR], $pipes, dirname($helper));
         if (!is_resource($process)) {
-            throw new BrowserException("Cannot start browser helper with `$node` (Node.js >= 18 required)");
+            $this->unavailable("Cannot start browser helper with `$node` (Node.js >= 18 required)");
         }
         [$this->process, $this->stdin, $this->stdout] = [$process, $pipes[0], $pipes[1]];
+        $this->answered = false;
+    }
+
+    private function unavailable(string $reason): never
+    {
+        self::$unavailable = $reason;
+        throw new BrowserUnavailableException($reason);
     }
 
     public function stop(): void

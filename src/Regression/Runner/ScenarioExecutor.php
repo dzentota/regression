@@ -111,6 +111,10 @@ final class ScenarioExecutor
             } else {
                 $result['outcome'] = self::SUCCESS;
             }
+        } catch (\Regression\Browser\BrowserUnavailableException $exception) {
+            $result['outcome'] = self::SKIPPED;
+            $result['message'] = $label('skipped, browser unavailable: ' . $exception->getMessage());
+            $io->warning($result['message']);
         } catch (\Throwable $exception) {
             $result['outcome'] = self::REGRESSION;
             $result['message'] = $label($exception->getMessage());

@@ -57,6 +57,7 @@ use Symfony\Component\Console\Style\SymfonyStyle;
     ->addOption('serve', null, InputOption::VALUE_NONE, 'Worker mode: read scenario paths from stdin, write JSON results to stdout')
     ->addOption('keep-data', null, InputOption::VALUE_NONE, 'Do not run cleanups/tearDown (leave created data for debugging)')
     ->addOption('run-id', null, InputOption::VALUE_REQUIRED, 'Identifier used to tag data created by this run (default: random)')
+    ->addOption('exclude', 'x', InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Skip scenarios by class name (e.g. FooRegression) or path suffix (e.g. XSS/FooRegression.php); repeatable, comma-separated lists allowed')
     ->addOption('slowest', null, InputOption::VALUE_REQUIRED, 'Show N slowest scenarios', '10')
     ->setCode(function (InputInterface $input, OutputInterface $output) {
         $start = microtime(true);
@@ -74,6 +75,36 @@ use Symfony\Component\Console\Style\SymfonyStyle;
             }
             $customRecursiveIterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($input->getOption('tests_dir')));
             $iterator = new RegexIterator($customRecursiveIterator, $rx);
+        }
+
+        $excludes = array_values(array_filter(array_map('trim', explode(',', implode(',', $input->getOption('exclude') ?: [])))));
+        if ($excludes && !$input->getOption('serve')) {
+            $matches = function (string $file, string $exclude): bool {
+                $path = str_replace('\\', '/', $file);
+                $exclude = str_replace('\\', '/', $exclude);
+                return basename($path, '.php') === $exclude || $path === $exclude
+                    || str_ends_with($path, '/' . ltrim($exclude, '/'));
+            };
+            $kept = $excludedFiles = $used = [];
+            foreach ($iterator as $file) {
+                $hits = array_filter($excludes, fn($e) => $matches((string)$file, $e));
+                if ($hits) {
+                    $excludedFiles[] = (string)$file;
+                    $used += array_flip($hits);
+                } else {
+                    $kept[] = (string)$file;
+                }
+            }
+            $iterator = new ArrayObject($kept);
+            $excludeIo = new SymfonyStyle($input, $output);
+            if ($excludedFiles) {
+                sort($excludedFiles);
+                $excludeIo->note(sprintf('Excluded %d scenario(s) by --exclude:', count($excludedFiles)));
+                $excludeIo->listing($excludedFiles);
+            }
+            if ($unmatched = array_diff($excludes, array_keys($used))) {
+                $excludeIo->warning('--exclude matched no scenario: ' . implode(', ', $unmatched));
+            }
         }
 
         $licenses = $input->getOption('licenses') ?: [Config::DEFAULT_LICENSE];
@@ -198,6 +229,14 @@ use Symfony\Component\Console\Style\SymfonyStyle;
                     'durations' => $durations,
                     'tests' => $results,
                 ], JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE));
+            }
+            $skippedWithReason = array_values(array_filter(array_map(
+                fn($r) => $r['outcome'] === 'skipped' ? $r['message'] : null,
+                $results
+            )));
+            if ($skippedWithReason) {
+                $io->warning('Skipped (environment not ready)');
+                $io->listing($skippedWithReason);
             }
             if (!empty($cleanupErrors)) {
                 $io->warning('Cleanup problems (data may be left on the instance; run ID ' . $config->getRunId() . ')');

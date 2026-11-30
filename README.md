@@ -35,6 +35,7 @@ Common options (`--help` for all):
 | Option | Purpose |
 |---|---|
 | `-d`, `-f`, `-t` | tests directory / single files / `regression` or `assessment` only |
+| `-x NAME` | exclude scenarios by class name or path suffix (repeatable or comma-separated), e.g. known-broken tests on a locked branch |
 | `-c user:password` | credentials (default: `admin:asdf`, other users: password = user name) |
 | `-p N` | run on N parallel workers (see [Parallel runs](#parallel-runs)) |
 | `--failed_steps`, `--failed_scenarios`, `--debug` | request/response output |
@@ -122,6 +123,10 @@ npx --prefix vendor/sugarcrm/regression/resources/browser playwright install --w
 
 or use an installed browser: `REGRESSION_BROWSER_CHANNEL=chrome` (or `msedge`), or
 `REGRESSION_BROWSER_EXECUTABLE=/path/to/chrome`. `REGRESSION_NODE` overrides the `node` binary.
+
+Without Node.js, Playwright or a launchable browser, browser scenarios are **skipped with a warning**
+(counted as Skipped, reasons listed in the summary) instead of failing, so the suite can run where the
+browser isn't set up yet.
 
 ## Parallel runs
 
