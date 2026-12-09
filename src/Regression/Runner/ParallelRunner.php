@@ -331,6 +331,7 @@ final class ParallelRunner
             '--workers', (string)$workers,
             '--skip-license-update',
             '--timeout', (string)$this->input->getOption('timeout'),
+            '--retries', (string)$this->input->getOption('retries'),
             '-l', $license,
         ];
         if ($runId = $this->input->getOption('run-id')) {

@@ -44,6 +44,7 @@ Common options (`--help` for all):
 | `--keep-data` | don't run cleanups (debugging) |
 | `--run-id ID` | tag for data created by the run (default: random) |
 | `--timeout S` | HTTP request timeout (default 120) |
+| `--retries N` | Retries for a request that could not reach the instance (connection/DNS failure, connect timeout; read timeouts only for idempotent methods), with 1s, 2s, 4s… backoff. HTTP responses are never retried. 0 disables (default 2) |
 | `--user-pool user:password` | pre-provisioned users for `createUser()` on IdM instances |
 | `-l LICENSE_KEY` | apply license key(s) before running |
 

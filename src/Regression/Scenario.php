@@ -4,12 +4,14 @@ declare(strict_types=1);
 namespace Regression;
 
 use GuzzleHttp\Client;
+use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Request;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
 use Regression\Client\ClientInterface;
 use Regression\Client\Guzzle;
+use Regression\Client\Retry;
 
 /**
  * Class Scenario
@@ -92,7 +94,12 @@ abstract class Scenario
 
     protected function initClient(): ClientInterface
     {
+        $handler = HandlerStack::create();
+        // A transient network failure must not be reported as a regression.
+        $handler->push(Retry::middleware((int)$this->config->get('retries', 2)), 'retry');
+
         $guzzle = new Client([
+            'handler' => $handler,
             'base_uri' => $this->config->getBaseUri(),
             'http_errors' => false,
             'verify' => false,

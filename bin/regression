@@ -54,6 +54,7 @@ use Symfony\Component\Console\Style\SymfonyStyle;
     ->addOption('workers', null, InputOption::VALUE_REQUIRED, 'Number of workers (set by --parallel)', '1')
     ->addOption('timings', null, InputOption::VALUE_REQUIRED, 'Previous --report-json: run the longest scenarios first in --parallel mode')
     ->addOption('timeout', null, InputOption::VALUE_REQUIRED, 'HTTP request timeout in seconds', '120')
+    ->addOption('retries', null, InputOption::VALUE_REQUIRED, 'Retries for a request that could not reach the instance (connection/DNS failure, timeout); 0 disables', '2')
     ->addOption('serve', null, InputOption::VALUE_NONE, 'Worker mode: read scenario paths from stdin, write JSON results to stdout')
     ->addOption('keep-data', null, InputOption::VALUE_NONE, 'Do not run cleanups/tearDown (leave created data for debugging)')
     ->addOption('run-id', null, InputOption::VALUE_REQUIRED, 'Identifier used to tag data created by this run (default: random)')
@@ -123,6 +124,7 @@ use Symfony\Component\Console\Style\SymfonyStyle;
             'keepData' => (bool)$input->getOption('keep-data'),
             'runId' => $input->getOption('run-id'),
             'timeout' => (float)$input->getOption('timeout'),
+            'retries' => max(0, (int)$input->getOption('retries')),
             'platform' => $input->getOption('platform'),
             'worker' => (int)$input->getOption('worker'),
             'workers' => (int)$input->getOption('workers'),
