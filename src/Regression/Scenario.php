@@ -230,11 +230,13 @@ abstract class Scenario
 
     /**
      * Unique token for XSS payloads. A payload "executes" when the browser sees it in a dialog
-     * (alert/confirm/prompt) or a call to __rgXss(marker).
+     * (alert/confirm/prompt) or a call to __rgXss(marker). $hexChars: random part length (min 4).
      */
-    public function xssMarker(): string
+    public function xssMarker(int $hexChars = 10): string
     {
-        return $this->xssMarkers[] = 'rgxss' . bin2hex(random_bytes(5));
+        // Short markers (e.g. 4 hex) fit length-limited fields such as 30-char names; still unique per scenario.
+        $hexChars = max(4, $hexChars);
+        return $this->xssMarkers[] = 'rgxss' . substr(bin2hex(random_bytes(intdiv($hexChars + 1, 2))), 0, $hexChars);
     }
 
     /**

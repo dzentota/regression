@@ -109,6 +109,8 @@ $this->assumeScriptExecution('#Accounts/' . $id, $executed)                     
     ->checkAssumptions('Account name is not escaped', $executed);
 ```
 
+- Length-limited fields (30-char names): use a short marker, `$this->xssPayload($tpl, $this->xssMarker(4))`,
+  or split the payload across fields rendered together (first/last name are joined with a space).
 - The browser uses the scenario's session: BWC cookies and the OAuth tokens in Sidecar's storage
   (`#Module/...` routes wait for Sidecar to boot). The first-login setup wizard is skipped.
 - Only dialogs (`alert`/`confirm`/`prompt`) carrying the scenario's markers count, so the application's
