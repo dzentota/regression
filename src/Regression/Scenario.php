@@ -190,6 +190,9 @@ abstract class Scenario
         foreach ($cleanups as [$callback, $label]) {
             try {
                 $callback();
+                if ($this->shouldRetryCleanup()) {
+                    $callback();
+                }
             } catch (\Throwable $e) {
                 $this->cleanupErrors[] = "$label: " . $e->getMessage();
             }
@@ -201,6 +204,15 @@ abstract class Scenario
         if ($state[4] !== null) {
             $this->lastResponse = $state[4];
         }
+    }
+
+    /**
+     * Called after each deferred cleanup: return true (after resetting whatever went stale) to run it once more,
+     * e.g. when the session it used was revoked.
+     */
+    protected function shouldRetryCleanup(): bool
+    {
+        return false;
     }
 
     /**

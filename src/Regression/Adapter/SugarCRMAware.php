@@ -546,6 +546,25 @@ trait SugarCRMAware
         return $this;
     }
 
+    /**
+     * A cleanup that got "invalid_grant" used a revoked token: Quick Repair (run e.g. by renaming a module)
+     * clears the token cache and logs everyone out. Drop the session so cleanupAs() logs in again, and retry.
+     */
+    protected function shouldRetryCleanup(): bool
+    {
+        $response = $this->lastResponse ?? null;
+        if ($response === null || $response->getStatusCode() !== 401
+            || !str_contains((string)$response->getBody(), 'invalid_grant')) {
+            return false;
+        }
+        $this->session = null;
+        $this->currentUserSession = null;
+        $this->currentUser = null;
+        // Mark handled: a second 401 must not trigger another retry through stale state.
+        unset($this->lastResponse);
+        return true;
+    }
+
     protected function isLoggedInAs(string $username): bool
     {
         return $this->currentUser !== null
