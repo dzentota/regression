@@ -5,5 +5,5 @@ namespace Regression;
 
 final class Version
 {
-    public const VERSION = '0.3.5';
+    public const VERSION = '0.3.6';
 }
