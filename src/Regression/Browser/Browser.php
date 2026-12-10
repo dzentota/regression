@@ -7,9 +7,8 @@ namespace Regression\Browser;
  * Client for the Playwright helper (resources/browser/regression-browser.mjs).
  * One Node process per PHP process, started lazily and reused across scenarios.
  *
- * Requirements (only where browser-based scenarios run): Node.js >= 18 and, in resources/browser:
- *   npm install && npx playwright install chromium
- * or set REGRESSION_BROWSER_HELPER to a custom helper path.
+ * Requirements (only where browser-based scenarios run): Node.js >= 18 with npm. Playwright (and,
+ * unless REGRESSION_BROWSER_CHANNEL is set, its Chromium) is installed on first use, see Installer.
  */
 final class Browser
 {
@@ -32,9 +31,14 @@ final class Browser
         return self::$instance ??= new self();
     }
 
+    /**
+     * Installs the helper's dependencies on first use (see Installer).
+     *
+     * @throws BrowserUnavailableException
+     */
     public static function helperPath(): string
     {
-        return getenv('REGRESSION_BROWSER_HELPER') ?: dirname(__DIR__, 3) . '/resources/browser/regression-browser.mjs';
+        return Installer::create()->helperPath();
     }
 
     /**
@@ -110,7 +114,11 @@ final class Browser
         if ($this->process !== null && proc_get_status($this->process)['running']) {
             return;
         }
-        $helper = self::helperPath();
+        try {
+            $helper = self::helperPath();
+        } catch (BrowserUnavailableException $e) {
+            $this->unavailable($e->getMessage());
+        }
         if (!is_file($helper)) {
             $this->unavailable("Browser helper not found: $helper");
         }

@@ -54,6 +54,10 @@ Every scenario runs `setUp()` → `run()` → deferred cleanups (LIFO) → `tear
 `tearDown()` always run, even when the scenario fails; their errors are reported as warnings with the
 run ID and never change the scenario's outcome.
 
+A PHP warning or notice raised while a scenario runs (e.g. `Undefined array key` because the instance
+returned unexpected data) fails the scenario with the message and line: the scenario no longer checks
+what it claims to, so it must not pass. `@`-suppressed errors and deprecations are ignored.
+
 ```php
 protected function setUp(): void { /* prepare state */ }
 protected function tearDown(): void { /* revert state */ }
@@ -115,17 +119,18 @@ $this->assumeScriptExecution('#Accounts/' . $id, $executed)                     
 - Options (third argument / `browse()`): `actions` (`clickText`, `click`, `fill`, `press`, `wait`,
   `evaluate`), `settleMs`, `timeoutMs`, `markerRetries`, `traceRequests`.
 
-Setup, only where browser scenarios run (Node.js >= 18):
+Setup: only Node.js >= 18 with npm, where browser scenarios run. On first use the framework installs
+Playwright (the version pinned in `resources/browser/package-lock.json`) and its Chromium into
+`~/.cache/sugarcrm-regression/` (`$XDG_CACHE_HOME` or `REGRESSION_CACHE_DIR` to change), outside
+`vendor/`, so `composer install` doesn't wipe it. Parallel workers share one install. Set
+`REGRESSION_BROWSER_AUTO_INSTALL=0` to disable this (e.g. offline CI with a prepared image);
+`REGRESSION_NPM` overrides the `npm` binary. On Linux CI the browser may need system libraries:
+`npx playwright install-deps chromium`.
 
-```
-npm ci --prefix vendor/sugarcrm/regression/resources/browser
-npx --prefix vendor/sugarcrm/regression/resources/browser playwright install --with-deps chromium
-```
-
-or use an installed browser: `REGRESSION_BROWSER_CHANNEL=chrome` (or `msedge`), or
+To use an installed browser instead of downloading Chromium: `REGRESSION_BROWSER_CHANNEL=chrome` (or `msedge`), or
 `REGRESSION_BROWSER_EXECUTABLE=/path/to/chrome`. `REGRESSION_NODE` overrides the `node` binary.
 
-Without Node.js, Playwright or a launchable browser, browser scenarios are **skipped with a warning**
+Without Node.js, a successful install or a launchable browser, browser scenarios are **skipped with a warning**
 (counted as Skipped, reasons listed in the summary) instead of failing, so the suite can run where the
 browser isn't set up yet.
 

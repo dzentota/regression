@@ -99,6 +99,22 @@ final class ScenarioExecutor
         $label = fn(string $message) => $scenario->getSeverity()
             ? sprintf('[%s] %s: "%s"', $scenario->getSeverity(), $scenario->getDescription(), $message)
             : sprintf('%s: "%s"', $scenario->getDescription(), $message);
+        // A warning (e.g. undefined array key because the instance returned unexpected data) means the
+        // scenario did not check what it claims to: fail it instead of letting it pass vacuously.
+        set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
+            if (!(error_reporting() & $severity)) {
+                return false; // @-suppressed
+            }
+            $type = match ($severity) {
+                E_WARNING, E_USER_WARNING => 'Warning',
+                E_NOTICE, E_USER_NOTICE => 'Notice',
+                default => null,
+            };
+            if ($type === null) {
+                return false; // deprecations etc.: PHP's default handling
+            }
+            throw new \ErrorException("PHP $type: $message in $file:$line", 0, $severity, $file, $line);
+        });
         try {
             $scenario->applyLicense()->execute();
             if ($scenario->getStatus() === Status::UNKNOWN) {
@@ -117,8 +133,9 @@ final class ScenarioExecutor
             $io->warning($result['message']);
         } catch (\Throwable $exception) {
             $result['outcome'] = self::REGRESSION;
-            $result['message'] = $label($exception->getMessage());
+            $result['message'] = $label($exception->getMessage() . self::revokedTokenHint($scenario));
         } finally {
+            restore_error_handler();
             $result['duration'] = microtime(true) - $start;
             foreach ($scenario->getCleanupErrors() as $cleanupError) {
                 $result['cleanupErrors'][] = sprintf('%s: %s', $scenario->getDescription(), $cleanupError);
@@ -135,5 +152,32 @@ final class ScenarioExecutor
             $queueOutput->clear();
         }
         return $result;
+    }
+
+    /**
+     * Sugar keeps one access token per user and API platform: another login of the same user on the same
+     * platform (a second suite run against this instance, a person logged in as that user) revokes the
+     * scenario's token mid-run, which shows up as an unexplained 401.
+     */
+    private static function revokedTokenHint(\Regression\Scenario $scenario): string
+    {
+        try {
+            $response = $scenario->getLastResponse();
+        } catch (\Throwable) {
+            return '';
+        }
+        if ($response->getStatusCode() !== 401) {
+            return '';
+        }
+        $body = (string)$response->getBody();
+        if ($response->getBody()->isSeekable()) {
+            $response->getBody()->rewind();
+        }
+        if (!str_contains($body, 'invalid_grant')) {
+            return '';
+        }
+        return ' (the access token was revoked: the same user logged in again on the same API platform during'
+            . ' the scenario, e.g. another run against this instance; use a dedicated instance or --parallel'
+            . ' platforms per run)';
     }
 }
