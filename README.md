@@ -9,6 +9,13 @@ the following command from the project directory:
 box build
 ```
 
+## Repository
+
+The framework stays at [github.com/dzentota/regression](https://github.com/dzentota/regression) (Composer
+package name `sugarcrm/regression`, installed from this VCS repository). Moving it to
+`github.com/sugarcrm/regression` needs the repository transferred and the package registered on Packagist
+under the sugarcrm vendor account, which this project doesn't have access to: tracked as a follow-up.
+
 ## Installation
 
 As a Composer dev dependency (recommended):
@@ -68,10 +75,30 @@ $name = $this->uniqueName('account'); // account_<runId>_<pid>_<n>
 
 Done automatically for SugarAI scenarios:
 
-- records created via REST (`POST /<Module>`, `POST /<Module>/<id>/link/<rel>`) are deleted as admin
-  (falling back to the BWC Delete action),
+- records created via REST (`POST /<Module>`, `POST /<Module>/<id>/link/<rel>`) or by a classic-UI
+  `action=Save` form without a record id are deleted as admin (falling back to the BWC Delete action);
+  a record that still exists afterwards is reported as a cleanup error,
+- users from `createUser()` are deleted with their private team and their outbound email account,
+- Module Loader packages that appear during the scenario (`uploadMLP()`, or after `trackPackages()`)
+  are uninstalled and deleted,
 - ACL roles created with `createRole()` are deleted (`deferDelete('ACLRoles', $id)` for others),
 - the first `PUT /me/preferences` of a user snapshots their preferences and restores them afterwards.
+
+At the end of a run the runner lists records created during the run that still exist (`leftovers` in
+`--report-json`, `<system-err>` in JUnit): whatever a scenario missed is reported, not silently left.
+Turn this off with `--no-leftover-audit` on instances other people use at the same time.
+
+What cleanup can't undo through Sugar's public interfaces (document new cases here):
+
+- records Sugar refuses to delete, e.g. WorkFlow (`DELETE /WorkFlow/{id}` answers 500): reported as
+  cleanup errors; scenarios must not depend on them being gone,
+- files written under `custom/` by Studio and Module Builder (fields, relationships, labels, layouts)
+  when the scenario doesn't undo the change itself,
+- preference keys added outside the global category (e.g. list-view sort order) and new global keys:
+  values of existing keys are restored, keys can't be removed via REST.
+
+For a clean slate between runs restore the database **and** `custom/` (a database snapshot alone leaves
+Studio files that reference missing columns).
 
 ### Dedicated users
 
@@ -87,6 +114,13 @@ $admin = $this->createUser(isAdmin: true);
 Users are created via `POST /Users` and deleted after the scenario. On IdM instances (detected the same
 way `login()` does) users can't be created locally: pass pre-provisioned users with `--user-pool`;
 roles/teams/manager applied to them are reverted afterwards.
+
+On IdM, attributes owned by the identity provider (user names, e-mail, password) can't be changed for
+pool users. Skip scenarios that need that:
+
+```php
+#[SkipOnIdm('the payload is stored in a user name')]
+```
 
 ### Licenses
 
@@ -162,6 +196,29 @@ Scenarios are scheduled by resource locks detected from their source:
 
 Scenarios failing while others ran concurrently are re-run alone; if they pass, they're reported as
 undetected interference so that the culprit can be marked.
+
+## CI
+
+```bash
+vendor/bin/regression-platforms install "$URL" -c admin:"$PASS" -w 4     # once per instance
+vendor/bin/regression "$URL" -d tests/security -p 4 -c admin:"$PASS" -c sarah:sarah ... \
+    --require-browser --run-id "ci-$BUILD" \
+    --report-json report.json --report-junit report.xml
+```
+
+- Exit code 1 on any regression or possible vulnerability: use it to block the merge.
+- `--require-browser`: a missing Node.js/Chromium fails browser scenarios instead of skipping them, so a
+  misconfigured job can't pass green.
+- `--report-junit`: one test case per scenario (vulnerabilities as failures, regressions as errors,
+  skips with their reason); cleanup errors and leftovers go to `<system-err>`.
+- `--report-json`: outcome, message, duration and cleanup errors per scenario, run ID, leftovers; for
+  agentic pipelines and `--timings` of the next run.
+- One run per instance at a time: Sugar keeps one token per user and API platform, so concurrent runs
+  revoke each other's sessions.
+- Browser setup in a container: Node.js >= 18, then `npx playwright install --with-deps chromium` in
+  `resources/browser` (or let the first run install it).
+
+Mango runs the suite on pull requests with `.github/workflows/security-regression.yml`.
 
 ## Documentation
 

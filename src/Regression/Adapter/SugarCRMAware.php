@@ -241,8 +241,68 @@ trait SugarCRMAware
      * @throws RegressionException
      * @throws \GuzzleHttp\Exception\GuzzleException
      */
+    private bool $packagesTracked = false;
+
+    /**
+     * Uninstalls and deletes, after the scenario, every Module Loader package that appears during it
+     * (uploaded by uploadMLP() or any other way). Called by uploadMLP(); call it before uploading a
+     * package some other way.
+     */
+    public function trackPackages(): self
+    {
+        if ($this->packagesTracked) {
+            return $this;
+        }
+        $this->packagesTracked = true;
+        $before = $this->asAdmin(fn() => $this->packageIds());
+        if ($before === null) {
+            return $this; // no package API (old instance): nothing to compare against
+        }
+        $this->defer(function () use ($before) {
+            $this->cleanupAs('admin');
+            $problems = [];
+            foreach (array_diff_key((array)$this->packageIds(), $before) as $id => $package) {
+                $name = $package['name'] ?? $id;
+                if (($package['status'] ?? '') === 'installed') {
+                    $this->apiCall("/Administration/packages/$id/uninstall");
+                    if ($this->getLastResponse()->getStatusCode() !== 200) {
+                        $problems[] = "package $name not uninstalled (HTTP " . $this->getLastResponse()->getStatusCode() . ')';
+                        continue;
+                    }
+                }
+                $this->apiCall("/Administration/packages/$id", 'DELETE');
+                if (!in_array($this->getLastResponse()->getStatusCode(), [200, 404], true)) {
+                    $problems[] = "package $name not deleted (HTTP " . $this->getLastResponse()->getStatusCode() . ')';
+                }
+            }
+            if ($problems) {
+                throw new \RuntimeException(implode('; ', $problems));
+            }
+        }, 'remove packages');
+        return $this;
+    }
+
+    /**
+     * @return array<string, array>|null id => package data of all Module Loader packages, null without the API
+     */
+    private function packageIds(): ?array
+    {
+        $this->apiCall('/Administration/packages');
+        if ($this->getLastResponse()->getStatusCode() !== 200) {
+            return null;
+        }
+        $packages = [];
+        foreach ($this->json()['packages'] ?? [] as $package) {
+            if (!empty($package['id'])) {
+                $packages[$package['id']] = $package;
+            }
+        }
+        return $packages;
+    }
+
     public function uploadMLP(string $pathToArchive): self
     {
+        $this->trackPackages();
         $this->get('index.php?module=Administration&view=module&action=UpgradeWizard')
             ->extractCsrfToken();
 
@@ -412,7 +472,39 @@ trait SugarCRMAware
             ] + $headers,
             http_build_query($data + ['csrf_token' => $this->getVar('csrf_token')])
         );
-        return $this->send($request, $options);
+        $this->send($request, $options);
+        $this->trackCreatedBwcRecord($data);
+        return $this;
+    }
+
+    /** Classic-UI modules whose "Save" action doesn't create a deletable record. */
+    private const UNTRACKED_BWC_MODULES = ['Administration', 'ModuleBuilder', 'Studio', 'Configurator', 'Import',
+        'Home', 'UpgradeWizard', 'MergeRecords', 'Users'];
+
+    /**
+     * A classic-UI "Save" without a record id creates a record: Sugar redirects to its DetailView, whose form
+     * carries the new id. Delete it after the scenario, like records created via REST.
+     * (Users saved through the classic UI are not tracked: tests create users with createUser().)
+     */
+    protected function trackCreatedBwcRecord(array $data): void
+    {
+        $module = (string)($data['module'] ?? '');
+        if ($module === '' || strcasecmp((string)($data['action'] ?? ''), 'Save') !== 0 || !empty($data['record'])
+            || in_array($module, self::UNTRACKED_BWC_MODULES, true) || !isset($this->lastResponse)
+            || $this->lastResponse->getStatusCode() !== 200) {
+            return;
+        }
+        $stream = $this->lastResponse->getBody();
+        $body = (string)$stream;
+        if ($stream->isSeekable()) {
+            $stream->rewind();
+        }
+        $quotedModule = preg_quote($module, '~');
+        if (!preg_match('~name="module"\s+value="' . $quotedModule . '"~', $body)
+            || !preg_match('~name="record"\s*value="([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"~i', $body, $m)) {
+            return;
+        }
+        $this->deferDelete($module, $m[1]);
     }
 
     /**
@@ -605,28 +697,116 @@ trait SugarCRMAware
     public function deferDelete(string $module, string $id): self
     {
         return $this->defer(function () use ($module, $id) {
-            // Users are IdM-managed entities: deleting them via REST requires the skip flag.
-            $suffix = $module === 'Users' ? '?skip_idm_mode_restrictions=1' : '';
-            $this->cleanupAs('admin')->apiCall("/$module/$id$suffix", 'DELETE');
-            $status = $this->getLastResponse()->getStatusCode();
-            if ($status === 200 || $status === 404) {
+            if ($module === 'Users') {
+                $this->deleteUserCompletely($id);
                 return;
             }
-            // Legacy (BWC) modules may not support REST deletion: fall back to the classic UI action.
-            $this->bwcLogin();
+            $this->deleteRecord($module, $id);
+        }, "delete $module/$id");
+    }
+
+    /**
+     * Deletes a record via REST, falling back to the classic (BWC) Delete action, and checks that it is gone.
+     *
+     * @throws \RuntimeException when the record still exists (reported as a cleanup error)
+     */
+    protected function deleteRecord(string $module, string $id): void
+    {
+        $this->cleanupAs('admin')->apiCall('/' . $module . '/' . rawurlencode($id), 'DELETE');
+        $status = $this->getLastResponse()->getStatusCode();
+        // Whatever the status: gone is gone (e.g. the scenario already deleted it, or an id with "/" in it).
+        if (!$this->recordExists($module, $id)) {
+            return;
+        }
+        // Legacy (BWC) modules may not support REST deletion: fall back to the classic UI action.
+        $this->bwcLogin();
+        $this->submitForm(
+            'index.php',
+            ['module' => $module, 'action' => 'Delete', 'record' => $id],
+            "index.php?module=$module&action=DetailView&record=" . rawurlencode($id),
+        );
+        $bwcStatus = $this->getLastResponse()->getStatusCode();
+        if ($this->recordExists($module, $id)) {
+            throw new \RuntimeException("record still exists: REST DELETE returned $status, BWC Delete returned $bwcStatus");
+        }
+    }
+
+    /**
+     * A filter query instead of GET /<Module>/<id>: some modules (e.g. WorkFlow) answer 404 to a record GET
+     * even when the record is live, which hid failed deletions.
+     */
+    protected function recordExists(string $module, string $id): bool
+    {
+        $this->cleanupAs('admin')->apiCall("/$module?" . http_build_query([
+            'filter' => [['id' => $id]],
+            'fields' => 'id',
+            'max_num' => 1,
+        ]));
+        if ($this->getLastResponse()->getStatusCode() === 200) {
+            return !empty($this->json()['records']);
+        }
+        $this->apiCall("/$module/$id?fields=id");
+        return $this->getLastResponse()->getStatusCode() !== 404;
+    }
+
+    /**
+     * Deletes a user created by the scenario together with what Sugar creates for every user and REST
+     * DELETE leaves behind: the "system-override" outbound email account (visible only to its owner, so
+     * removed as that user) and the private team (removed by the classic Users Delete action).
+     */
+    private static bool $outboundEmailLimitReported = false;
+
+    protected function deleteUserCompletely(string $id): void
+    {
+        $this->cleanupAs('admin')->apiCall("/Users/$id?fields=user_name");
+        $userName = $this->json()['user_name'] ?? null;
+        $password = $userName !== null ? (((array)$this->config->get('credentials', []))[$userName] ?? null) : null;
+        $problems = [];
+        if ($password !== null && !$this->isIdmMode()) {
+            try {
+                $this->client = $this->initClient();
+                $this->session = null;
+                $this->loginAs($userName);
+                $this->apiCall('/OutboundEmail?' . http_build_query(['fields' => 'id,type,user_id', 'max_num' => 50]));
+                foreach ($this->json()['records'] ?? [] as $account) {
+                    if (($account['user_id'] ?? null) === $id) {
+                        $this->apiCall("/OutboundEmail/{$account['id']}", 'DELETE');
+                        $status = $this->getLastResponse()->getStatusCode();
+                        if ($status === 403) {
+                            // Sugar doesn't let anyone delete a user's system-override account via REST (the
+                            // owner gets 403, admins can't see it): documented limitation, reported once.
+                            if (!self::$outboundEmailLimitReported) {
+                                self::$outboundEmailLimitReported = true;
+                                $problems[] = 'outbound email accounts of created users are left behind (Sugar answers 403 to'
+                                    . ' DELETE /OutboundEmail/{id}; known limitation, reported once per process)';
+                            }
+                        } elseif ($status !== 200 && $status !== 404) {
+                            $problems[] = "outbound email account {$account['id']} not deleted (HTTP $status)";
+                        }
+                    }
+                }
+            } catch (\Throwable $e) {
+                $problems[] = 'outbound email accounts not checked: ' . $e->getMessage();
+            }
+        }
+        if (!$this->isIdmMode()) {
+            // Same path as the UI: marks the user deleted, deletes the private team and external accounts.
+            $this->cleanupAs('admin')->bwcLogin();
             $this->submitForm(
                 'index.php',
-                ['module' => $module, 'action' => 'Delete', 'record' => $id],
-                "index.php?module=$module&action=DetailView&record=" . rawurlencode($id),
+                ['module' => 'Users', 'action' => 'delete', 'record' => $id],
+                'index.php?module=Users&action=DetailView&record=' . rawurlencode($id),
             );
-            $bwcStatus = $this->getLastResponse()->getStatusCode();
-            $this->apiCall("/$module/$id");
-            if ($this->getLastResponse()->getStatusCode() !== 404) {
-                throw new \RuntimeException(
-                    "record still exists: REST DELETE returned $status, BWC Delete returned $bwcStatus"
-                );
+        }
+        if ($this->recordExists('Users', $id)) {
+            $this->apiCall("/Users/$id?skip_idm_mode_restrictions=1", 'DELETE');
+            if ($this->recordExists('Users', $id)) {
+                throw new \RuntimeException('user still exists: HTTP ' . $this->getLastResponse()->getStatusCode());
             }
-        }, "delete $module/$id");
+        }
+        if ($problems) {
+            throw new \RuntimeException(implode('; ', $problems));
+        }
     }
 
     /**
@@ -689,11 +869,30 @@ trait SugarCRMAware
         static::$sugarVersion = $data;
     }
 
+    private ?string $skipReason = null;
+
     public function shouldBeExecuted(): bool
     {
-        return (is_null($this->minVersion) || self::$sugarVersion['sugar_version'] >= $this->minVersion)
-            && (is_null($this->maxVersion) || self::$sugarVersion['sugar_version'] <= $this->maxVersion)
-            && $this->hasRequiredLicense();
+        $this->skipReason = null;
+        if (!is_null($this->minVersion) && self::$sugarVersion['sugar_version'] < $this->minVersion) {
+            $this->skipReason = "requires Sugar >= {$this->minVersion}";
+        } elseif (!is_null($this->maxVersion) && self::$sugarVersion['sugar_version'] > $this->maxVersion) {
+            $this->skipReason = "requires Sugar <= {$this->maxVersion}";
+        } elseif (!$this->hasRequiredLicense()) {
+            $this->skipReason = 'required license not on the instance';
+        } else {
+            foreach ((new \ReflectionClass($this))->getAttributes(\Regression\Attribute\SkipOnIdm::class) as $attribute) {
+                if ($this->isIdmMode()) {
+                    $this->skipReason = 'IdM instance: ' . $attribute->newInstance()->reason;
+                }
+            }
+        }
+        return $this->skipReason === null;
+    }
+
+    public function getSkipReason(): ?string
+    {
+        return $this->skipReason;
     }
 
     /**

@@ -189,7 +189,16 @@ abstract class Scenario
         $state = [$this->status, $this->conclusion ?? null, $this->vars, $this->lastRequest ?? null, $this->lastResponse ?? null];
         foreach ($cleanups as [$callback, $label]) {
             try {
-                $callback();
+                try {
+                    $callback();
+                } catch (\Throwable $e) {
+                    // A revoked session (e.g. Quick Repair logged everyone out) throws before the check below.
+                    if (!$this->shouldRetryCleanup()) {
+                        throw $e;
+                    }
+                    $callback();
+                    continue;
+                }
                 if ($this->shouldRetryCleanup()) {
                     $callback();
                 }
@@ -465,6 +474,14 @@ abstract class Scenario
     public function shouldBeExecuted(): bool
     {
         return true;
+    }
+
+    /**
+     * Why shouldBeExecuted() returned false, for the report (null: no specific reason).
+     */
+    public function getSkipReason(): ?string
+    {
+        return null;
     }
 
     public function applyLicense(): self

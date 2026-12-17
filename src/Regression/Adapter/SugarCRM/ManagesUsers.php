@@ -87,7 +87,7 @@ trait ManagesUsers
             'user_hash' => $password,
             'status' => 'Active',
             'is_admin' => $isAdmin,
-            'license_type' => $licenseTypes ?? $this->defaultLicenseTypes(),
+            'license_type' => $this->availableLicenseTypes($licenseTypes),
             'skip_idm_mode_restrictions' => true,
         ];
         if (!empty($teamIds)) {
@@ -181,6 +181,17 @@ trait ManagesUsers
      */
     private function asAdmin(callable $callback): mixed
     {
+        if ($this->isLoggedInAs('admin')) {
+            // A second admin login on the same API platform would revoke the scenario's own admin token.
+            $savedResponse = [$this->lastRequest ?? null, $this->lastResponse ?? null];
+            try {
+                return $callback();
+            } finally {
+                if ($savedResponse[0] !== null) {
+                    [$this->lastRequest, $this->lastResponse] = $savedResponse;
+                }
+            }
+        }
         $saved = [$this->client ?? null, $this->session ?? null, $this->currentUser, $this->currentUserSession];
         $savedResponse = [$this->lastRequest ?? null, $this->lastResponse ?? null];
         try {
@@ -199,6 +210,21 @@ trait ManagesUsers
                 [$this->lastRequest, $this->lastResponse] = $savedResponse;
             }
         }
+    }
+
+    /**
+     * The requested license types the instance actually has: Sugar rejects a user with any other type
+     * (422 "Invalid license_type"). Falls back to admin's types when none of the requested ones exist.
+     *
+     * @param string[]|null $requested
+     * @return string[]
+     */
+    private function availableLicenseTypes(?array $requested): array
+    {
+        $instance = $this->getInstanceLicenses();
+        $filter = fn(array $types) => $instance === [] ? $types : array_values(array_intersect($types, $instance));
+        $types = $requested !== null ? $filter($requested) : [];
+        return $types !== [] ? $types : $filter($this->defaultLicenseTypes());
     }
 
     private function defaultLicenseTypes(): array

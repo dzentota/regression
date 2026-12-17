@@ -22,7 +22,7 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 final class ParallelRunner
 {
     /** Options forwarded verbatim to worker processes. */
-    private const FORWARDED_FLAGS = ['debug', 'trace', 'failed_scenarios', 'failed_steps', 'keep-data'];
+    private const FORWARDED_FLAGS = ['debug', 'trace', 'failed_scenarios', 'failed_steps', 'keep-data', 'require-browser'];
 
     /** @var array<int, array> */
     private array $workers = [];
@@ -86,7 +86,10 @@ final class ParallelRunner
 
         $code = 0;
         $allResults = [];
+        $allWarnings = [];
         foreach ($licenses as $license) {
+            $audit = $this->input->getOption('no-leftover-audit') ? null : new RunAudit($this->config($license));
+            $audit?->start();
             $this->io->title(sprintf(
                 'Running Regression Tests for license %s: %d shared on %d workers, then %d exclusive',
                 $license,
@@ -148,8 +151,10 @@ final class ParallelRunner
                     $this->io->listing($interference);
                 }
             }
-            $code = max($code, $this->summarize($results));
+            $leftovers = $audit?->leftovers((bool)$this->input->getOption('clean-leftovers')) ?? [];
+            $code = max($code, $this->summarize($results, $leftovers));
             $allResults[$license] = $results;
+            $allWarnings[$license] = [...array_merge([], ...array_column($results, 'cleanupErrors')), ...$leftovers];
 
             if ($gone = $this->missingPlatforms($workers)) {
                 // A scenario changed the API platform list without restoring it.
@@ -162,7 +167,7 @@ final class ParallelRunner
                 $code = max($code, 1);
             }
         }
-        $this->writeReport($allResults);
+        $this->writeReport($allResults, $allWarnings);
         $this->io->info(sprintf('Execution time: %.1f seconds.', microtime(true) - $start));
         return $code;
     }
@@ -372,7 +377,7 @@ final class ParallelRunner
         return false;
     }
 
-    private function summarize(array $results): int
+    private function summarize(array $results, array $leftovers = []): int
     {
         $count = fn(string ...$outcomes) => count(array_filter($results, fn($r) => in_array($r['outcome'], $outcomes, true)));
         $messages = fn(string $outcome) => array_values(array_map(fn($r) => $r['message'], array_filter($results, fn($r) => $r['outcome'] === $outcome)));
@@ -389,6 +394,10 @@ final class ParallelRunner
         if (!empty($cleanupErrors)) {
             $this->io->warning('Cleanup problems (data may be left on the instance)');
             $this->io->listing($cleanupErrors);
+        }
+        if (!empty($leftovers)) {
+            $this->io->warning('Records created during the run that still exist (not cleaned up by their scenario)');
+            $this->io->listing($leftovers);
         }
         $slowest = (int)$this->input->getOption('slowest');
         if ($slowest > 0 && !empty($results)) {
@@ -421,14 +430,25 @@ final class ParallelRunner
     /**
      * @param array<string, array> $resultsByLicense
      */
-    private function writeReport(array $resultsByLicense): void
+    private function writeReport(array $resultsByLicense, array $warningsByLicense = []): void
     {
+        if ($junit = $this->input->getOption('report-junit')) {
+            RunAudit::writeJunit($junit, $resultsByLicense, $warningsByLicense);
+        }
         if (!$file = $this->input->getOption('report-json')) {
             return;
         }
         $licenses = [];
         foreach ($resultsByLicense as $license => $results) {
-            $licenses[] = ['license' => $license, 'tests' => $results];
+            $licenses[] = [
+                'license' => $license,
+                'tests' => $results,
+                'cleanupErrors' => array_merge([], ...array_column($results, 'cleanupErrors')),
+                'leftovers' => array_values(array_filter(
+                    $warningsByLicense[$license] ?? [],
+                    fn($w) => str_starts_with($w, 'leftover')
+                )),
+            ];
         }
         file_put_contents($file, json_encode(['licenses' => $licenses], JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE));
     }

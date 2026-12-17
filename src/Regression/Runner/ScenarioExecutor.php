@@ -65,6 +65,9 @@ final class ScenarioExecutor
             $io->newLine(2);
             $io->title($scenario->getDescription() . ': SKIPPED');
             $result['outcome'] = self::SKIPPED;
+            if (($reason = $scenario->getSkipReason()) !== null) {
+                $result['message'] = sprintf('%s: "skipped: %s"', $scenario->getDescription(), $reason);
+            }
             return $result;
         }
         if ($this->trace) {
@@ -128,9 +131,15 @@ final class ScenarioExecutor
                 $result['outcome'] = self::SUCCESS;
             }
         } catch (\Regression\Browser\BrowserUnavailableException $exception) {
-            $result['outcome'] = self::SKIPPED;
-            $result['message'] = $label('skipped, browser unavailable: ' . $exception->getMessage());
-            $io->warning($result['message']);
+            if ($config->get('requireBrowser', false)) {
+                // CI: a missing browser must not turn browser-based XSS checks into a green run.
+                $result['outcome'] = self::REGRESSION;
+                $result['message'] = $label('browser unavailable (--require-browser): ' . $exception->getMessage());
+            } else {
+                $result['outcome'] = self::SKIPPED;
+                $result['message'] = $label('skipped, browser unavailable: ' . $exception->getMessage());
+                $io->warning($result['message']);
+            }
         } catch (\Throwable $exception) {
             $result['outcome'] = self::REGRESSION;
             $result['message'] = $label($exception->getMessage() . self::revokedTokenHint($scenario));

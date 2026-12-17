@@ -19,6 +19,14 @@ final class SugarAdminClient extends SugarCRMRegression
     {
     }
 
+    /**
+     * Deletes a record as admin (REST, then the classic Delete action); throws if it still exists.
+     */
+    public function removeRecord(string $module, string $id): void
+    {
+        $module === 'Users' ? $this->deleteUserCompletely($id) : $this->deleteRecord($module, $id);
+    }
+
     public static function workerPlatform(int $worker): string
     {
         return 'regression_w' . $worker;

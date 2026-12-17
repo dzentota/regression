@@ -59,6 +59,10 @@ use Symfony\Component\Console\Style\SymfonyStyle;
     ->addOption('keep-data', null, InputOption::VALUE_NONE, 'Do not run cleanups/tearDown (leave created data for debugging)')
     ->addOption('run-id', null, InputOption::VALUE_REQUIRED, 'Identifier used to tag data created by this run (default: random)')
     ->addOption('exclude', 'x', InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Skip scenarios by class name (e.g. FooRegression) or path suffix (e.g. XSS/FooRegression.php); repeatable, comma-separated lists allowed')
+    ->addOption('report-junit', null, InputOption::VALUE_REQUIRED, 'Write JUnit XML results to this file (for CI)')
+    ->addOption('require-browser', null, InputOption::VALUE_NONE, 'Fail (instead of skip) browser-based scenarios when no headless browser is available; use in CI')
+    ->addOption('clean-leftovers', null, InputOption::VALUE_NONE, 'Delete records created during the run that still exist at its end (dedicated instances only; they are still reported)')
+    ->addOption('no-leftover-audit', null, InputOption::VALUE_NONE, 'Do not list records created during the run that still exist afterwards (use on shared instances)')
     ->addOption('slowest', null, InputOption::VALUE_REQUIRED, 'Show N slowest scenarios', '10')
     ->setCode(function (InputInterface $input, OutputInterface $output) {
         $start = microtime(true);
@@ -137,6 +141,7 @@ use Symfony\Component\Console\Style\SymfonyStyle;
                 return $pool;
             })($input->getOption('user-pool') ?: []),
             'licenseApplied' => (bool)$input->getOption('skip-license-update'),
+            'requireBrowser' => (bool)$input->getOption('require-browser') || (bool)getenv('REGRESSION_REQUIRE_BROWSER'),
         ];
         if ($credentials = $input->getOption('credentials')) {
             $loginPasswordPairs = [];
@@ -148,6 +153,8 @@ use Symfony\Component\Console\Style\SymfonyStyle;
         }
 
         $code = 0;
+        $junitResults = [];
+        $junitWarnings = [];
 
         foreach ($licenses as $license) {
             $testsCount = 0;
@@ -194,6 +201,8 @@ use Symfony\Component\Console\Style\SymfonyStyle;
                 $io->progressStart($totalScenarios);
             }
 
+            $audit = $input->getOption('no-leftover-audit') ? null : new \Regression\Runner\RunAudit($config);
+            $audit?->start();
             $results = [];
             foreach ($iterator as $classFile) {
                 $result = $executor->run((string)$classFile, $config, $io);
@@ -215,6 +224,9 @@ use Symfony\Component\Console\Style\SymfonyStyle;
             }
 
             $showProgress && $io->progressFinish();
+            $leftovers = $audit?->leftovers((bool)$input->getOption('clean-leftovers')) ?? [];
+            $junitResults[$license] = $results;
+            $junitWarnings[$license] = [...$cleanupErrors, ...$leftovers];
             $io->horizontalTable(['Total', 'Success', 'Issues', 'Skipped'], [
                 [$testsCount, $success, $failed, $skipped]
             ]);
@@ -227,7 +239,9 @@ use Symfony\Component\Console\Style\SymfonyStyle;
                     'skipped' => $skipped,
                     'regressions' => $regressions,
                     'vulnerabilities' => $vulnerabilities,
+                    'runId' => $config->getRunId(),
                     'cleanupErrors' => $cleanupErrors,
+                    'leftovers' => $leftovers,
                     'durations' => $durations,
                     'tests' => $results,
                 ], JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE));
@@ -243,6 +257,10 @@ use Symfony\Component\Console\Style\SymfonyStyle;
             if (!empty($cleanupErrors)) {
                 $io->warning('Cleanup problems (data may be left on the instance; run ID ' . $config->getRunId() . ')');
                 $io->listing($cleanupErrors);
+            }
+            if (!empty($leftovers)) {
+                $io->warning('Records created during the run that still exist (not cleaned up by their scenario; run ID ' . $config->getRunId() . ')');
+                $io->listing($leftovers);
             }
             $slowest = (int)$input->getOption('slowest');
             if ($slowest > 0 && !empty($durations)) {
@@ -270,6 +288,9 @@ use Symfony\Component\Console\Style\SymfonyStyle;
             }
         }
 
+        if (($junitFile = $input->getOption('report-junit')) && !$input->getOption('serve')) {
+            \Regression\Runner\RunAudit::writeJunit($junitFile, $junitResults, $junitWarnings);
+        }
         $timeElapsedSecs = microtime(true) - $start;
         $io->info("Execution time: $timeElapsedSecs seconds.");
 
