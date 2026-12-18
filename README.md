@@ -218,7 +218,8 @@ vendor/bin/regression "$URL" -d tests/security -p 4 -c admin:"$PASS" -c sarah:sa
 - Browser setup in a container: Node.js >= 18, then `npx playwright install --with-deps chromium` in
   `resources/browser` (or let the first run install it).
 
-Mango runs the suite on pull requests with `.github/workflows/security-regression.yml`.
+Mango has a manually started workflow, `.github/workflows/security-regression.yml` (`workflow_dispatch` with the
+instance URL). It will run on every pull request once a per-PR instance URL is available.
 
 ## Documentation
 
