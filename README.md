@@ -78,7 +78,8 @@ Done automatically for SugarAI scenarios:
 - records created via REST (`POST /<Module>`, `POST /<Module>/<id>/link/<rel>`) or by a classic-UI
   `action=Save` form without a record id are deleted as admin (falling back to the BWC Delete action);
   a record that still exists afterwards is reported as a cleanup error,
-- users from `createUser()` are deleted with their private team and their outbound email account,
+- users from `createUser()` are deleted with their private team, their role assignments and their
+  outbound email account,
 - Module Loader packages that appear during the scenario (`uploadMLP()`, or after `trackPackages()`)
   are uninstalled and deleted,
 - ACL roles created with `createRole()` are deleted (`deferDelete('ACLRoles', $id)` for others),
@@ -95,7 +96,15 @@ What cleanup can't undo through Sugar's public interfaces (document new cases he
 - files written under `custom/` by Studio and Module Builder (fields, relationships, labels, layouts)
   when the scenario doesn't undo the change itself,
 - preference keys added outside the global category (e.g. list-view sort order) and new global keys:
-  values of existing keys are restored, keys can't be removed via REST.
+  values of existing keys are restored, keys can't be removed via REST,
+- the global preference `__sugar_url` (e.g. `v11_27/me/preferences`): Sugar saves the REST route of every
+  `PUT /me/preferences` as a preference, whoever calls it (a Sugar bug, not specific to this suite),
+- outbound email accounts of created users (`DELETE /OutboundEmail/{id}` answers 403),
+- files a vulnerable instance lets a payload write (e.g. `custom/shell.php`): the failure message says
+  which file to delete by hand.
+
+Records whose id is itself a payload are deleted through the classic Delete action with an anti-CSRF
+token from a page that always renders.
 
 For a clean slate between runs restore the database **and** `custom/` (a database snapshot alone leaves
 Studio files that reference missing columns).
@@ -194,6 +203,12 @@ Scenarios are scheduled by resource locks detected from their source:
 #[Parallel]                          // not exclusive despite what auto-detection thinks
 ```
 
+Each worker needs a stack that serves N parallel requests: on a small stack (e.g. a CUBA race stack)
+`-p 4` was slower than a serial run and requests timed out, so use `-p 2` or a serial run there.
+
+After a failing scenario the runner checks the worker platforms and reinstalls missing ones (reported as
+a cleanup error of that scenario), so one scenario that changes the platform list can't fail the rest.
+
 Scenarios failing while others ran concurrently are re-run alone; if they pass, they're reported as
 undetected interference so that the culprit can be marked.
 
@@ -213,6 +228,8 @@ vendor/bin/regression "$URL" -d tests/security -p 4 -c admin:"$PASS" -c sarah:sa
   skips with their reason); cleanup errors and leftovers go to `<system-err>`.
 - `--report-json`: outcome, message, duration and cleanup errors per scenario, run ID, leftovers; for
   agentic pipelines and `--timings` of the next run.
+- Both reports are written even when a `-p` run aborts (e.g. the instance stops answering); the error is in
+  `aborted` (JSON) and `<system-err>` (JUnit) and the exit code is 2.
 - One run per instance at a time: Sugar keeps one token per user and API platform, so concurrent runs
   revoke each other's sessions.
 - Browser setup in a container: Node.js >= 18, then `npx playwright install --with-deps chromium` in

@@ -171,17 +171,22 @@ trait ManagesUsers
             if ($this->getLastResponse()->getStatusCode() !== 200) {
                 throw new \RuntimeException("Cannot assign role $roleId to user $userId");
             }
-            // Removing the link matters for pool users; for created users the user deletion covers it.
-            $this->defer(fn() => $this->cleanupAs('admin')->apiCall("/Users/$userId/link/aclroles/$roleId", 'DELETE'), "unassign role $roleId");
+            $this->defer(function () use ($userId, $roleId) {
+                $this->cleanupAs('admin')->apiCall("/Users/$userId/link/aclroles/$roleId", 'DELETE');
+                $status = $this->getLastResponse()->getStatusCode();
+                if ($status !== 200 && $status !== 404) {
+                    throw new \RuntimeException("HTTP $status");
+                }
+            }, "unassign role $roleId");
         }
     }
 
     /**
      * Runs $callback logged in as admin on a separate client, then restores the scenario's session.
      */
-    private function asAdmin(callable $callback): mixed
+    private function asAdmin(callable $callback, bool $reuseSession = true): mixed
     {
-        if ($this->isLoggedInAs('admin')) {
+        if ($reuseSession && $this->isLoggedInAs('admin')) {
             // A second admin login on the same API platform would revoke the scenario's own admin token.
             $savedResponse = [$this->lastRequest ?? null, $this->lastResponse ?? null];
             try {

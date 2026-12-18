@@ -720,12 +720,25 @@ trait SugarCRMAware
         }
         // Legacy (BWC) modules may not support REST deletion: fall back to the classic UI action.
         $this->bwcLogin();
-        $this->submitForm(
-            'index.php',
-            ['module' => $module, 'action' => 'Delete', 'record' => $id],
-            "index.php?module=$module&action=DetailView&record=" . rawurlencode($id),
-        );
+        try {
+            $this->send(new Request('GET', "index.php?module=$module&action=DetailView&record=" . rawurlencode($id)))
+                ->extractCsrfToken();
+        } catch (\Throwable) {
+            // A payload id (e.g. "');alert(1)//") breaks the record's own page: the anti-CSRF token is per
+            // session, so take it from a page that always renders.
+            $this->send(new Request('GET', 'index.php?module=Administration&action=index'))->extractCsrfToken();
+        }
+        $this->submitForm('index.php', ['module' => $module, 'action' => 'Delete', 'record' => $id]);
         $bwcStatus = $this->getLastResponse()->getStatusCode();
+        if ($this->recordExists($module, $id)) {
+            // The Delete action rejects some payload ids (e.g. Notes with "/" in the id); the list view's mass
+            // delete takes the id as data.
+            $this->submitForm('index.php', [
+                'module' => $module, 'action' => 'MassUpdate', 'massupdate' => 'true', 'Delete' => 'true',
+                'uid' => $id, 'return_module' => $module, 'return_action' => 'index',
+            ]);
+            $bwcStatus .= ', mass delete returned ' . $this->getLastResponse()->getStatusCode();
+        }
         if ($this->recordExists($module, $id)) {
             throw new \RuntimeException("record still exists: REST DELETE returned $status, BWC Delete returned $bwcStatus");
         }
@@ -787,6 +800,14 @@ trait SugarCRMAware
                 }
             } catch (\Throwable $e) {
                 $problems[] = 'outbound email accounts not checked: ' . $e->getMessage();
+            }
+        }
+        // Neither REST DELETE nor the classic Delete action removes acl_roles_users rows.
+        $this->cleanupAs('admin')->apiCall("/Users/$id/link/aclroles?fields=id&max_num=100");
+        foreach ($this->getLastResponse()->getStatusCode() === 200 ? ($this->json()['records'] ?? []) : [] as $role) {
+            $this->apiCall("/Users/$id/link/aclroles/{$role['id']}", 'DELETE');
+            if (!in_array($this->getLastResponse()->getStatusCode(), [200, 404], true)) {
+                $problems[] = "role {$role['id']} not unassigned (HTTP {$this->getLastResponse()->getStatusCode()})";
             }
         }
         if (!$this->isIdmMode()) {
@@ -1022,7 +1043,9 @@ trait SugarCRMAware
         $platform = $this->config->getPlatform();
         $this->config->set('platform', 'base');
         try {
-            return $this->asAdmin($callback);
+            // The scenario's own admin session lives on the worker platform, which the scenario may have just
+            // removed (BR-10419): reuse it only when it is already on 'base'.
+            return $this->asAdmin($callback, $platform === 'base');
         } finally {
             $this->config->set('platform', $platform);
         }

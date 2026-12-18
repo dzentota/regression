@@ -42,6 +42,8 @@ final class ParallelRunner
     private array $idleGaps = [];
     private int $total = 0;
 
+    private int $platformWorkers = 1;
+
     public function __construct(
         private InputInterface $input,
         private SymfonyStyle $io,
@@ -73,6 +75,7 @@ final class ParallelRunner
         usort($shared, $order);
         usort($exclusive, $order);
 
+        $this->platformWorkers = $workers;
         $missing = $this->missingPlatforms($workers);
         if (!empty($missing)) {
             $this->io->error(sprintf(
@@ -87,87 +90,99 @@ final class ParallelRunner
         $code = 0;
         $allResults = [];
         $allWarnings = [];
-        foreach ($licenses as $license) {
-            $audit = $this->input->getOption('no-leftover-audit') ? null : new RunAudit($this->config($license));
-            $audit?->start();
-            $this->io->title(sprintf(
-                'Running Regression Tests for license %s: %d shared on %d workers, then %d exclusive',
-                $license,
-                count($shared),
-                $workers,
-                count($exclusive)
-            ));
-            if ($this->io->isVerbose()) {
-                foreach ([...$shared, ...$exclusive] as $job) {
-                    if ($job['locks']->reason !== '') {
-                        $this->io->writeln(sprintf('  %s: %s', basename($job['file']), $job['locks']->reason));
-                    }
-                }
-            }
-            if ($license !== Config::DEFAULT_LICENSE) {
-                (new SugarAdminClient($this->config($license)))->applyLicense();
-            }
-
-            $this->done = 0;
-            $this->total = count($shared) + count($exclusive);
-            $phase = microtime(true);
-            $results = $this->schedule($shared, $workers, $license);
-            $overhead = array_sum(array_column($results, 'overhead'));
-            $this->io->info(sprintf(
-                'Shared phase: %.1f seconds (worker overhead %.0fs, idle waiting for runnable scenarios %.0fs).',
-                microtime(true) - $phase, $overhead, array_sum($this->idleGaps)
-            ));
-
-            // A failure in the shared phase may come from interference with a concurrent scenario whose side
-            // effects weren't detected: re-run it alone and trust that result.
-            $retry = [];
-            foreach ($results as $i => $result) {
-                if ($this->isFailure($result)) {
-                    $retry[] = ['file' => $result['file'], 'locks' => new Locks([], [Locks::ALL], 'retry alone'), 'expected' => 0.0, 'retryOf' => $result];
-                    unset($results[$i]);
-                }
-            }
-            $results = array_values($results);
-            $this->total += count($retry);
-
-            if (!empty($exclusive) || !empty($retry)) {
-                $this->io->section(sprintf('Exclusive scenarios (%d) and retries of shared failures (%d)', count($exclusive), count($retry)));
-                $phase = microtime(true);
-                $byFile = array_column($retry, 'retryOf', 'file');
-                $interference = [];
-                foreach ($this->schedule([...$retry, ...$exclusive], 1, $license) as $result) {
-                    if (isset($byFile[$result['file']])) {
-                        if (!$this->isFailure($result)) {
-                            $interference[] = sprintf('%s (failed in parallel: %s)', $result['description'], $byFile[$result['file']]['message'] ?? $byFile[$result['file']]['outcome']);
-                            $result['flaky'] = true;
-                        }
-                        $result['retried'] = true;
-                    }
-                    $results[] = $result;
-                }
-                $this->io->info(sprintf('Exclusive phase: %.1f seconds.', microtime(true) - $phase));
-                if ($interference) {
-                    $this->io->warning("Failed in parallel, passed alone (undetected interference: add #[Uses]/#[Exclusive] to the culprit):");
-                    $this->io->listing($interference);
-                }
-            }
-            $leftovers = $audit?->leftovers((bool)$this->input->getOption('clean-leftovers')) ?? [];
-            $code = max($code, $this->summarize($results, $leftovers));
-            $allResults[$license] = $results;
-            $allWarnings[$license] = [...array_merge([], ...array_column($results, 'cleanupErrors')), ...$leftovers];
-
-            if ($gone = $this->missingPlatforms($workers)) {
-                // A scenario changed the API platform list without restoring it.
-                $this->io->warning(sprintf(
-                    "Worker API platforms disappeared during the run: %s\nA scenario must restore them in tearDown(); reinstall with:\n  regression-platforms install %s -w %d",
-                    implode(', ', $gone),
-                    $this->input->getArgument('base_uri'),
-                    $workers
+        try {
+            foreach ($licenses as $license) {
+                $results = [];
+                $audit = $this->input->getOption('no-leftover-audit') ? null : new RunAudit($this->config($license));
+                $audit?->start();
+                $this->io->title(sprintf(
+                    'Running Regression Tests for license %s: %d shared on %d workers, then %d exclusive',
+                    $license,
+                    count($shared),
+                    $workers,
+                    count($exclusive)
                 ));
-                $code = max($code, 1);
+                if ($this->io->isVerbose()) {
+                    foreach ([...$shared, ...$exclusive] as $job) {
+                        if ($job['locks']->reason !== '') {
+                            $this->io->writeln(sprintf('  %s: %s', basename($job['file']), $job['locks']->reason));
+                        }
+                    }
+                }
+                if ($license !== Config::DEFAULT_LICENSE) {
+                    (new SugarAdminClient($this->config($license)))->applyLicense();
+                }
+
+                $this->done = 0;
+                $this->total = count($shared) + count($exclusive);
+                $phase = microtime(true);
+                $results = $this->schedule($shared, $workers, $license);
+                $overhead = array_sum(array_column($results, 'overhead'));
+                $this->io->info(sprintf(
+                    'Shared phase: %.1f seconds (worker overhead %.0fs, idle waiting for runnable scenarios %.0fs).',
+                    microtime(true) - $phase, $overhead, array_sum($this->idleGaps)
+                ));
+
+                // A failure in the shared phase may come from interference with a concurrent scenario whose side
+                // effects weren't detected: re-run it alone and trust that result.
+                $retry = [];
+                foreach ($results as $i => $result) {
+                    if ($this->isFailure($result)) {
+                        $retry[] = ['file' => $result['file'], 'locks' => new Locks([], [Locks::ALL], 'retry alone'), 'expected' => 0.0, 'retryOf' => $result];
+                        unset($results[$i]);
+                    }
+                }
+                $results = array_values($results);
+                $this->total += count($retry);
+
+                if (!empty($exclusive) || !empty($retry)) {
+                    $this->io->section(sprintf('Exclusive scenarios (%d) and retries of shared failures (%d)', count($exclusive), count($retry)));
+                    $phase = microtime(true);
+                    $byFile = array_column($retry, 'retryOf', 'file');
+                    $interference = [];
+                    foreach ($this->schedule([...$retry, ...$exclusive], 1, $license) as $result) {
+                        if (isset($byFile[$result['file']])) {
+                            if (!$this->isFailure($result)) {
+                                $interference[] = sprintf('%s (failed in parallel: %s)', $result['description'], $byFile[$result['file']]['message'] ?? $byFile[$result['file']]['outcome']);
+                                $result['flaky'] = true;
+                            }
+                            $result['retried'] = true;
+                        }
+                        $results[] = $result;
+                    }
+                    $this->io->info(sprintf('Exclusive phase: %.1f seconds.', microtime(true) - $phase));
+                    if ($interference) {
+                        $this->io->warning("Failed in parallel, passed alone (undetected interference: add #[Uses]/#[Exclusive] to the culprit):");
+                        $this->io->listing($interference);
+                    }
+                }
+                $leftovers = $audit?->leftovers((bool)$this->input->getOption('clean-leftovers')) ?? [];
+                $code = max($code, $this->summarize($results, $leftovers));
+                $allResults[$license] = $results;
+                $allWarnings[$license] = [...array_merge([], ...array_column($results, 'cleanupErrors')), ...$leftovers];
+
+                if ($gone = $this->missingPlatforms($workers)) {
+                    // A scenario changed the API platform list without restoring it.
+                    $this->io->warning(sprintf(
+                        "Worker API platforms disappeared during the run: %s\nA scenario must restore them in tearDown(); reinstall with:\n  regression-platforms install %s -w %d",
+                        implode(', ', $gone),
+                        $this->input->getArgument('base_uri'),
+                        $workers
+                    ));
+                    $code = max($code, 1);
+                }
             }
+        } catch (\Throwable $e) {
+            // Still write what ran (e.g. the instance stopped answering at the end of a run).
+            $this->io->error('Run aborted: ' . $e->getMessage());
+            $allWarnings[$license ?? Config::DEFAULT_LICENSE][] = 'run aborted: ' . $e->getMessage();
+            if (isset($results, $license) && !isset($allResults[$license])) {
+                $allResults[$license] = $results;
+            }
+            $code = 2;
+        } finally {
+            $this->writeReport($allResults, $allWarnings);
         }
-        $this->writeReport($allResults, $allWarnings);
         $this->io->info(sprintf('Execution time: %.1f seconds.', microtime(true) - $start));
         return $code;
     }
@@ -319,6 +334,9 @@ final class ParallelRunner
             $result['duration'],
             mb_strimwidth((string)$result['description'], 0, 90, '...')
         ));
+        if ($failed || !empty($result['cleanupErrors'])) {
+            $result = $this->repairPlatforms($result);
+        }
         if ($failed && $this->detailsRequested() && !empty($result['output'])) {
             $this->io->writeln(trim($result['output']));
         }
@@ -444,6 +462,7 @@ final class ParallelRunner
                 'license' => $license,
                 'tests' => $results,
                 'cleanupErrors' => array_merge([], ...array_column($results, 'cleanupErrors')),
+                'aborted' => array_values(array_filter($warningsByLicense[$license] ?? [], fn($w) => str_starts_with($w, 'run aborted'))),
                 'leftovers' => array_values(array_filter(
                     $warningsByLicense[$license] ?? [],
                     fn($w) => str_starts_with($w, 'leftover')
@@ -479,6 +498,30 @@ final class ParallelRunner
     /**
      * @return string[]
      */
+    /**
+     * A scenario that changes the API platform list (BR-10419) and fails to restore it would make every
+     * later scenario fail with "Login failed": reinstall the worker platforms and report it on that scenario.
+     */
+    private function repairPlatforms(array $result): array
+    {
+        try {
+            $gone = $this->missingPlatforms($this->platformWorkers);
+            if ($gone === []) {
+                return $result;
+            }
+            $admin = new SugarAdminClient($this->config(Config::DEFAULT_LICENSE));
+            $admin->saveCustomApiPlatforms(array_values(array_unique([...$admin->getCustomApiPlatforms(), ...$gone])));
+            $result['cleanupErrors'][] = sprintf(
+                '%s: worker API platforms %s were missing after this scenario; the runner reinstalled them',
+                $result['description'], implode(', ', $gone)
+            );
+        } catch (\Throwable $e) {
+            $result['cleanupErrors'][] = sprintf('%s: cannot check worker API platforms: %s', $result['description'], $e->getMessage());
+        }
+        $this->io->warning(end($result['cleanupErrors']));
+        return $result;
+    }
+
     private function missingPlatforms(int $workers): array
     {
         $installed = (new SugarAdminClient($this->config(Config::DEFAULT_LICENSE)))->getCustomApiPlatforms();
