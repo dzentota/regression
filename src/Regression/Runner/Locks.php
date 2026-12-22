@@ -19,7 +19,7 @@ final class Locks
         // also catches '/Administration/packages/' . $id . '/install' (concatenated) and uninstall/enable/disable
         '/installMLP|installUploadedPackage|UpgradeWizard_commit|[\'"]\/(?:un)?install[\'"\/?]|\/packages\/[^\'"]*\/(?:un)?install|\/(?:enable|disable)[\'"]/i' => 'installs a package (rebuilds metadata)',
         '/WorkFlow/' => 'workflows fire on other scenarios\' saves',
-        '/portalconfigsave|\/config\/|GlobalSearchSettings|module-names-and-icons|RebuildRelationship|apiplatforms|saveApiPlatforms|denormalization\/configuration|Configurator|LicenseSettings/i' => 'changes global configuration',
+        '/portalconfigsave|usePortal\(|\/config\/|GlobalSearchSettings|module-names-and-icons|RebuildRelationship|apiplatforms|saveApiPlatforms|denormalization\/configuration|Configurator|LicenseSettings/i' => 'changes global configuration',
         '/saveSugarField|savedropdown|saveAndPublishLayout|[\'"=]saveField|SaveRelationship|editLabels|SaveLabel|module=Studio|renameModules/i' => 'changes live Studio metadata',
         '/RepairAndClear|QuickRepair|action=repair|RebuildExtensions/i' => 'rebuilds caches',
     ];

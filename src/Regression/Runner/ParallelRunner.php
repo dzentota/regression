@@ -496,9 +496,6 @@ final class ParallelRunner
     }
 
     /**
-     * @return string[]
-     */
-    /**
      * A scenario that changes the API platform list (BR-10419) and fails to restore it would make every
      * later scenario fail with "Login failed": reinstall the worker platforms and report it on that scenario.
      */

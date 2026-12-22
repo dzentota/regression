@@ -82,7 +82,8 @@ Done automatically for SugarAI scenarios:
   outbound email account,
 - Module Loader packages that appear during the scenario (`uploadMLP()`, or after `trackPackages()`)
   are uninstalled and deleted,
-- ACL roles created with `createRole()` are deleted (`deferDelete('ACLRoles', $id)` for others),
+- ACL roles created with `createRole()` are deleted (`deferDelete('ACLRoles', $id)` for others), after
+  their users are unassigned,
 - the first `PUT /me/preferences` of a user snapshots their preferences and restores them afterwards.
 
 At the end of a run the runner lists records created during the run that still exist (`leftovers` in
@@ -100,6 +101,15 @@ What cleanup can't undo through Sugar's public interfaces (document new cases he
 - the global preference `__sugar_url` (e.g. `v11_27/me/preferences`): Sugar saves the REST route of every
   `PUT /me/preferences` as a preference, whoever calls it (a Sugar bug, not specific to this suite),
 - outbound email accounts of created users (`DELETE /OutboundEmail/{id}` answers 403),
+- CommentLog entries: Sugar deletes them only with their parent record, and some parents (e.g.
+  WorkFlow) can't be deleted,
+- records created by classic-UI wizards and actions the tracker doesn't see, listed by the leftover audit
+  every run: Campaign wizard records and their target lists, PdfManager templates, Holidays, Reports,
+  and the "Sugar Customer Support Portal" user and role created when the portal is turned on,
+- renamed module labels: restoring a module's singular label through `module-names-and-icons` leaves the
+  renamed app strings in `custom/include/language` and a cached copy of the module strings, so a scenario
+  that renames a label (Mango: BR-12135, Notes singular label) passes only on an instance with clean
+  `custom/` language files,
 - files a vulnerable instance lets a payload write (e.g. `custom/shell.php`): the failure message says
   which file to delete by hand.
 
@@ -123,6 +133,10 @@ $admin = $this->createUser(isAdmin: true);
 Users are created via `POST /Users` and deleted after the scenario. On IdM instances (detected the same
 way `login()` does) users can't be created locally: pass pre-provisioned users with `--user-pool`;
 roles/teams/manager applied to them are reverted afterwards.
+
+Pool users must not be demo users that scenarios reference by id (`seed_max_id`, `seed_sally_id`,
+`seed_sarah_id`, `seed_will_id`, `seed_jim_id`): a scenario that assigns records to such a user and
+leases the same user as the attacker tests the owner's access, not the attacker's.
 
 On IdM, attributes owned by the identity provider (user names, e-mail, password) can't be changed for
 pool users. Skip scenarios that need that:

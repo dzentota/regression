@@ -694,6 +694,43 @@ trait SugarCRMAware
         $this->deferDelete($record['_module'], $record['id']);
     }
 
+    /**
+     * Turns the customer portal on for this scenario and, if it was off, back off afterwards. Scenarios that
+     * log in as portal users call it instead of relying on an earlier scenario having turned it on.
+     */
+    public function usePortal(): self
+    {
+        $this->cleanupAs('admin')->apiCall('/metadata/public?platform=portal&type_filter=config');
+        $wasOn = !empty($this->json()['config']['on']);
+        $this->submitPortalConfig(true);
+        if (!$wasOn) {
+            $this->defer(fn() => $this->submitPortalConfig(false), 'turn the portal off');
+        }
+        return $this;
+    }
+
+    private function submitPortalConfig(bool $on): void
+    {
+        $query = [
+            'to_pdf' => 1, 'sugar_body_only' => 1, 'module' => 'ModuleBuilder', 'action' => 'portalconfigsave',
+            'appStatus' => $on ? 'true' : 'false',
+        ];
+        if ($on) {
+            $query += [
+                'maxQueryResult' => 20, 'defaultUser' => '', 'caseVisibility' => 'all',
+                'emailVisibility' => 'related_contacts', 'messageVisibility' => 'related_contacts',
+                'showKBNotes' => 'enabled', 'enableSelfSignUp' => 'enabled', 'allowCloseCase' => 'allow',
+                'portalModules' => ['Home', 'Cases', 'KBContents'],
+                'contactInfo' => ['contactPhone' => '', 'contactEmail' => '', 'contactURL' => ''],
+            ];
+        }
+        $this->cleanupAs('admin')->bwcLogin()->submitForm(
+            'index.php?' . http_build_query($query),
+            [],
+            'index.php?module=ModuleBuilder&action=index&type=sugarportal',
+        );
+    }
+
     public function deferDelete(string $module, string $id): self
     {
         return $this->defer(function () use ($module, $id) {
@@ -712,6 +749,9 @@ trait SugarCRMAware
      */
     protected function deleteRecord(string $module, string $id): void
     {
+        if ($module === 'ACLRoles') {
+            $this->unassignRoleUsers($id);
+        }
         $this->cleanupAs('admin')->apiCall('/' . $module . '/' . rawurlencode($id), 'DELETE');
         $status = $this->getLastResponse()->getStatusCode();
         // Whatever the status: gone is gone (e.g. the scenario already deleted it, or an id with "/" in it).
@@ -745,6 +785,30 @@ trait SugarCRMAware
     }
 
     /**
+     * Deleting a role leaves its acl_roles_users rows, and once it is gone the users' aclroles link no longer
+     * lists it, so deleteUserCompletely() can't unassign it later (cleanups run LIFO): unassign them now.
+     */
+    private function unassignRoleUsers(string $roleId): void
+    {
+        $role = rawurlencode($roleId);
+        $this->cleanupAs('admin')->apiCall("/ACLRoles/$role/link/users?fields=id&max_num=100");
+        if ($this->getLastResponse()->getStatusCode() !== 200) {
+            return;
+        }
+        $failed = [];
+        foreach ($this->json()['records'] ?? [] as $user) {
+            // From the user's side: DELETE /ACLRoles/{id}/link/users/{user} answers 500.
+            $this->apiCall('/Users/' . rawurlencode($user['id']) . "/link/aclroles/$role", 'DELETE');
+            if (!in_array($this->getLastResponse()->getStatusCode(), [200, 404], true)) {
+                $failed[] = "{$user['id']} (HTTP {$this->getLastResponse()->getStatusCode()})";
+            }
+        }
+        if ($failed) {
+            throw new \RuntimeException('users not unassigned from role ' . $roleId . ': ' . implode(', ', $failed));
+        }
+    }
+
+    /**
      * A filter query instead of GET /<Module>/<id>: some modules (e.g. WorkFlow) answer 404 to a record GET
      * even when the record is live, which hid failed deletions.
      */
@@ -756,7 +820,8 @@ trait SugarCRMAware
             'max_num' => 1,
         ]));
         if ($this->getLastResponse()->getStatusCode() === 200) {
-            return !empty($this->json()['records']);
+            // Compare ids: Currencies lists the system currency -99 whatever the filter says.
+            return in_array($id, array_column($this->json()['records'] ?? [], 'id'), true);
         }
         $this->apiCall("/$module/$id?fields=id");
         return $this->getLastResponse()->getStatusCode() !== 404;
